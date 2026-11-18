@@ -7,6 +7,8 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../core/api_client.dart';
+import '../purchases/data/purchase_repository.dart';
+import '../purchases/presentation/purchase_entry_form.dart';
 import '../rewards/data/reward_repository.dart';
 import '../rewards/presentation/manage_rewards_page.dart';
 
@@ -942,33 +944,11 @@ class CashierWorkspace extends StatefulWidget {
 }
 
 class _CashierWorkspaceState extends State<CashierWorkspace> {
-  final member = TextEditingController();
-  final amount = TextEditingController();
-  final receipt = TextEditingController();
   final reward = TextEditingController();
-  Map<String, dynamic>? found, preview, result;
+  String? scannedMember;
+  Map<String, dynamic>? preview, result;
   String? error;
   bool busy = false;
-  Future<void> lookup() async => run(
-    () => widget.api.post('/api/v1/cafes/${widget.cafeId}/members/lookup', {
-      'memberId': member.text,
-    }),
-    (d) {
-      found = d['member'] as Map<String, dynamic>;
-      result = null;
-    },
-  );
-  Future<void> purchase() async {
-    final cents = (double.tryParse(amount.text) ?? 0) * 100;
-    await run(
-      () => widget.api.post('/api/v1/cafes/${widget.cafeId}/purchases', {
-        'memberId': found?['memberId'],
-        'amountCents': cents.round(),
-        'receiptReference': receipt.text,
-      }),
-      (d) => result = d['purchase'] as Map<String, dynamic>,
-    );
-  }
 
   Future<void> scanReward() async => run(
     () => widget.api.post('/api/v1/cafes/${widget.cafeId}/redemption-preview', {
@@ -992,8 +972,8 @@ class _CashierWorkspaceState extends State<CashierWorkspace> {
     );
     if (value == null || !mounted) return;
     setState(() {
-      if (value.startsWith('PHERK_MEMBER:')) {
-        member.text = value;
+      if (value.startsWith('PHERK_MEMBER:') || value.startsWith('M')) {
+        scannedMember = value;
       } else {
         reward.text = value;
       }
@@ -1052,66 +1032,15 @@ class _CashierWorkspaceState extends State<CashierWorkspace> {
             children: [
               SizedBox(
                 width: width,
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(22),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          'Record purchase',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        const SizedBox(height: 14),
-                        TextField(
-                          controller: member,
-                          decoration: const InputDecoration(
-                            labelText: 'Member ID or membership QR',
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        FilledButton(
-                          onPressed: busy ? null : lookup,
-                          child: const Text('Look up member'),
-                        ),
-                        if (found != null) ...[
-                          const SizedBox(height: 14),
-                          Text(
-                            '${found!['name']} · ${found!['memberId']} · ${found!['pointsBalance']} points',
-                          ),
-                          const SizedBox(height: 10),
-                          TextField(
-                            controller: amount,
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true,
-                            ),
-                            decoration: const InputDecoration(
-                              labelText: 'Purchase amount',
-                              prefixText: r'$ ',
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          TextField(
-                            controller: receipt,
-                            decoration: const InputDecoration(
-                              labelText: 'Receipt reference',
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          FilledButton(
-                            onPressed: busy ? null : purchase,
-                            child: const Text('Award points'),
-                          ),
-                        ],
-                        if (result?['awardedPoints'] != null)
-                          InfoBox(
-                            icon: Icons.check,
-                            message:
-                                '${result!['awardedPoints']} points added · balance ${result!['pointsBalance']}',
-                          ),
-                      ],
-                    ),
+                child: PurchaseEntryForm(
+                  repository: HttpPurchaseRepository(
+                    baseUri: widget.api.baseUri,
+                    sessionToken: widget.api.token ?? '',
                   ),
+                  cafeId: widget.cafeId,
+                  cafeName: widget.cafeName,
+                  initialMemberCode: scannedMember,
+                  onScanCamera: camera,
                 ),
               ),
               SizedBox(

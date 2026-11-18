@@ -1013,10 +1013,14 @@ class LoyaltyApi {
         'SELECT * FROM purchases WHERE id=?',
         [purchaseId],
       ).first;
+      final currentBalance = database.db.select(
+        'SELECT points_balance FROM memberships WHERE id=?',
+        [member['id']],
+      ).first['points_balance'] as int;
       return _json(201, {
         'purchase': _purchaseJson(
           purchase,
-          (member['points_balance'] as int) + award,
+          currentBalance,
         ),
         'replayed': false,
       });
