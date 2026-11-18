@@ -2,15 +2,16 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pherkcoffee/backend/api.dart';
-import 'package:pherkcoffee/backend/database.dart';
 import 'package:shelf/shelf.dart';
 
+import '../support/sqlite_database.dart';
+
 void main() {
-  late LoyaltyDatabase database;
+  late SqliteTestDatabase database;
   late Handler handler;
 
   setUp(() {
-    database = LoyaltyDatabase.memory()
+    database = SqliteTestDatabase.memory()
       ..migrate()
       ..seedDemo();
     handler = LoyaltyApi(
@@ -458,7 +459,7 @@ void main() {
   });
 }
 
-void _verifyReconciliation(LoyaltyDatabase database) {
+void _verifyReconciliation(SqliteTestDatabase database) {
   // Check 1: points_balance must equal sum of deltas
   final balanceMismatches = database.db.select('''
     SELECT m.cafe_id, m.id AS membership_id, m.points_balance,

@@ -3,15 +3,16 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pherkcoffee/backend/api.dart';
-import 'package:pherkcoffee/backend/database.dart';
 import 'package:shelf/shelf.dart';
 
+import '../support/sqlite_database.dart';
+
 void main() {
-  late LoyaltyDatabase database;
+  late SqliteTestDatabase database;
   late Handler handler;
 
   setUp(() {
-    database = LoyaltyDatabase.memory()
+    database = SqliteTestDatabase.memory()
       ..migrate()
       ..seedDemo();
     // Reward-management tests exercise lifecycle guards independently of the
@@ -197,7 +198,7 @@ void main() {
     final directory = Directory.systemTemp.createTempSync('pherk_rewards_test_');
     final path = '${directory.path}${Platform.pathSeparator}test.sqlite3';
     try {
-      final first = LoyaltyDatabase.file(path)
+      final first = SqliteTestDatabase.file(path)
         ..migrate()
         ..seedDemo();
       first.db.execute(
@@ -205,7 +206,7 @@ void main() {
       );
       first.dispose();
 
-      final reopened = LoyaltyDatabase.file(path)..migrate();
+      final reopened = SqliteTestDatabase.file(path)..migrate();
       expect(reopened.db.select('SELECT name FROM rewards WHERE id = 1').first['name'], 'Persistent reward');
       reopened.dispose();
     } finally {

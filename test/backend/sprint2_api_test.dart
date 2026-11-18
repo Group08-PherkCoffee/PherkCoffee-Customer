@@ -2,15 +2,16 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pherkcoffee/backend/api.dart';
-import 'package:pherkcoffee/backend/database.dart';
 import 'package:shelf/shelf.dart';
 
+import '../support/sqlite_database.dart';
+
 void main() {
-  late LoyaltyDatabase database;
+  late SqliteTestDatabase database;
   late Handler handler;
 
   setUp(() {
-    database = LoyaltyDatabase.memory()
+    database = SqliteTestDatabase.memory()
       ..migrate()
       ..seedDemo();
     handler = LoyaltyApi(
@@ -337,6 +338,139 @@ void main() {
       );
       expect(wrong.statusCode, 400);
       expect(((await data(wrong))['error'] as Map)['code'], 'WRONG_QR_TYPE');
+    },
+  );
+
+  test(
+    'customer statistics and combined activity are scoped and paginated',
+    () async {
+      final purchase = await send(
+        handler,
+        'POST',
+        '/api/v1/cafes/1/purchases',
+        demoCashierToken,
+        {
+          'memberId': 'M1028',
+          'amountCents': 2475,
+          'receiptReference': 'stats-check',
+        },
+      );
+      expect(purchase.statusCode, 201);
+      final code = await data(
+        await send(
+          handler,
+          'POST',
+          '/api/v1/cafes/1/redemption-requests',
+          demoCustomerToken,
+          {'rewardId': 1},
+        ),
+      );
+      final confirmation = await send(
+        handler,
+        'POST',
+        '/api/v1/cafes/1/redemptions',
+        demoCashierToken,
+        {'token': code['token']},
+      );
+      expect(confirmation.statusCode, 201);
+      final stats = await data(
+        await send(handler, 'GET', '/api/v1/me/statistics', demoCustomerToken),
+      );
+      expect(stats, containsPair('cafesJoined', 2));
+      expect(stats, containsPair('pointsAcquired', 34));
+      expect(stats, containsPair('rewardsRedeemed', 1));
+      expect(stats['mostLoyalCafe'], containsPair('pointsEarned', 24));
+      expect(stats['mostExpensiveReward'], containsPair('pointsSpent', 20));
+
+      final all = await data(
+        await send(
+          handler,
+          'GET',
+          '/api/v1/me/activity?limit=1',
+          demoCustomerToken,
+        ),
+      );
+      expect(all['pointsBalance'], 14);
+      final cursor = Uri.encodeQueryComponent(all['nextCursor'] as String);
+      final older = await data(
+        await send(
+          handler,
+          'GET',
+          '/api/v1/me/activity?limit=10&cursor=$cursor',
+          demoCustomerToken,
+        ),
+      );
+      final cafeNames = [
+        ...all['activity'] as List,
+        ...older['activity'] as List,
+      ].map((row) => row['cafeName']);
+      expect(cafeNames, containsAll(['Bloom & Bean', 'Riverstone Cafe']));
+      final other = await data(
+        await send(handler, 'GET', '/api/v1/me/statistics', demoManagerToken),
+      );
+      expect(other['pointsAcquired'], 0);
+      expect(other['mostExpensiveReward'], isNull);
+    },
+  );
+
+  test(
+    'name edits preserve email and a password change revokes other sessions',
+    () async {
+      const path = '/api/v1/me';
+      final changed = await data(
+        await send(handler, 'PATCH', path, demoCustomerToken, {
+          'name': 'Updated Customer',
+        }),
+      );
+      expect(changed['user'], containsPair('name', 'Updated Customer'));
+      expect(changed['user'], containsPair('email', 'customer@demo.test'));
+      final emailChange = await send(
+        handler,
+        'PATCH',
+        path,
+        demoCustomerToken,
+        {'name': 'New Name', 'email': 'changed@example.test'},
+      );
+      expect(emailChange.statusCode, 400);
+
+      final secondSession = await data(
+        await send(handler, 'POST', '/api/v1/sessions', '', {
+          'email': 'customer@demo.test',
+          'password': demoPassword,
+        }),
+      );
+      final secondToken = secondSession['token'] as String;
+      final wrong = await send(
+        handler,
+        'POST',
+        '$path/password',
+        demoCustomerToken,
+        {'oldPassword': 'Wrong2026!', 'newPassword': 'Changed2026!'},
+      );
+      expect(wrong.statusCode, 400);
+      final update = await send(
+        handler,
+        'POST',
+        '$path/password',
+        demoCustomerToken,
+        {'oldPassword': demoPassword, 'newPassword': 'Changed2026!'},
+      );
+      expect(update.statusCode, 204);
+      expect(
+        (await send(handler, 'GET', path, demoCustomerToken)).statusCode,
+        200,
+      );
+      expect((await send(handler, 'GET', path, secondToken)).statusCode, 401);
+      final oldLogin = await send(handler, 'POST', '/api/v1/sessions', '', {
+        'email': 'customer@demo.test',
+        'password': demoPassword,
+      });
+      final newLogin = await send(handler, 'POST', '/api/v1/sessions', '', {
+        'email': 'customer@demo.test',
+        'password': 'Changed2026!',
+      });
+      expect(oldLogin.statusCode, 401);
+      expect(newLogin.statusCode, 201);
     },
   );
 

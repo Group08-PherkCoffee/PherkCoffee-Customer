@@ -1,1 +1,1 @@
-PherkCoffee prototype visual reference. Pages 01-07 Customer, 08-11 Cashier, 12-13 Manager. Use these images as UI references together with the repository README and Sprint 2 requirements.
+Pages 01–07 are the original PherkCoffee customer mockups. The current customer layout is documented in the customer README. Barista and owner mockups are in the separate staff repositories.
