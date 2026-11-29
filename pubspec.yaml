@@ -39,7 +39,7 @@ dependencies:
   path: ^1.9.1
   shelf: ^1.4.2
   qr_flutter: ^4.1.0
-  mysql_client_plus: ^0.1.3
+  mysql_dart: 4.0.1
 
   pool: ^1.5.2
   flutter_svg: ^2.4.0

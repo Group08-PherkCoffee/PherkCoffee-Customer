@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:mysql_client_plus/exception.dart';
-import 'package:mysql_client_plus/mysql_client_plus.dart';
+import 'package:mysql_dart/exception.dart';
+import 'package:mysql_dart/mysql_dart.dart';
 import 'package:path/path.dart' as path;
 import 'package:pool/pool.dart';
 
