@@ -260,6 +260,10 @@ void main() {
   test(
     'join is idempotent and HALF_UP applies only to future purchases',
     () async {
+      database.db.execute('''
+        INSERT INTO cafe_subscriptions(cafe_id, started_at, renews_at)
+        VALUES (3, '2026-11-01T00:00:00.000000Z', '2026-12-01T00:00:00.000000Z')
+        ''');
       final first = await send(
         handler,
         'POST',

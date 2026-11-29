@@ -1,8 +1,13 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:shelf/shelf.dart';
 
 import 'database.dart';
+import 'subscription.dart';
+
+part 'owner_reporting.dart';
+part 'cafe_availability.dart';
 
 class ApiException implements Exception {
   const ApiException(this.status, this.code, this.message, {this.fields});
@@ -127,8 +132,11 @@ class _LoyaltyRequest {
           return _updateName(await _authenticate(request));
         }
       }
-      if (segments[2] == 'cafes' && request.method == 'GET') {
-        return _listCafes(request);
+      if (segments[2] == 'cafes') {
+        if (request.method == 'GET') {
+          return _listCafes(await _optionalAccount(request));
+        }
+        if (request.method == 'POST') return _registerCafe();
       }
     }
     if (segments.length == 4 &&
@@ -140,6 +148,9 @@ class _LoyaltyRequest {
       }
       if (segments[3] == 'statistics' && request.method == 'GET') {
         return _customerStatistics(await _authenticate(request));
+      }
+      if (segments[3] == 'memberships' && request.method == 'GET') {
+        return _listCafes(await _authenticate(request), membershipsOnly: true);
       }
       if (segments[3] == 'activity' && request.method == 'GET') {
         return _activity(
@@ -180,7 +191,10 @@ class _LoyaltyRequest {
     if (segments.length == 5 && segments[4] == 'membership') {
       final accountId = await _authenticate(request);
       if (request.method == 'GET') return _membership(cafeId, accountId);
-      if (request.method == 'POST') return _joinCafe(cafeId, accountId);
+      if (request.method == 'POST') {
+        await _requireCafeAvailable(cafeId);
+        return _joinCafe(cafeId, accountId);
+      }
     }
 
     if (segments.length == 6 &&
@@ -200,6 +214,7 @@ class _LoyaltyRequest {
         request.method == 'POST') {
       final accountId = await _authenticate(request);
       await _requireRole(accountId, cafeId, managerOnly: false);
+      await _requireCafeAvailable(cafeId);
       return _lookupMember(request, cafeId);
     }
 
@@ -223,7 +238,33 @@ class _LoyaltyRequest {
         request.method == 'GET') {
       final accountId = await _authenticate(request);
       await _requireRole(accountId, cafeId, managerOnly: true);
-      return _dashboard(cafeId);
+      return _dashboard(cafeId, request.url.queryParameters);
+    }
+
+    if (segments.length == 6 && segments[4] == 'manage') {
+      final resource = segments[5];
+      if (request.method == 'GET' &&
+          (resource == 'purchases' || resource == 'redemptions')) {
+        await _requireRole(
+          await _authenticate(request),
+          cafeId,
+          managerOnly: true,
+        );
+        return _transactionRecords(
+          cafeId,
+          request.url.queryParameters,
+          purchases: resource == 'purchases',
+        );
+      }
+      if (resource == 'subscription' &&
+          (request.method == 'GET' || request.method == 'POST')) {
+        await _requireRole(
+          await _authenticate(request),
+          cafeId,
+          managerOnly: true,
+        );
+        return _subscription(cafeId, activate: request.method == 'POST');
+      }
     }
 
     if (segments.length == 5 &&
@@ -231,7 +272,22 @@ class _LoyaltyRequest {
         request.method == 'POST') {
       final accountId = await _authenticate(request);
       await _requireRole(accountId, cafeId, managerOnly: false);
+      await _requireCafeAvailable(cafeId);
       return _redemptionPreview(request, cafeId);
+    }
+
+    if (segments.length >= 6 &&
+        segments[4] == 'manage' &&
+        segments[5] == 'staff') {
+      final accountId = await _authenticate(request);
+      await _requireRole(accountId, cafeId, managerOnly: true);
+      if (segments.length == 6) {
+        if (request.method == 'GET') return _listStaff(cafeId);
+        if (request.method == 'POST') return _createStaff(cafeId);
+      }
+      if (segments.length == 7 && request.method == 'DELETE') {
+        return _deactivateStaff(cafeId, int.tryParse(segments[6]));
+      }
     }
 
     if (segments.length == 7 &&
@@ -257,6 +313,7 @@ class _LoyaltyRequest {
     if (segments.length == 5 &&
         segments[4] == 'rewards' &&
         request.method == 'GET') {
+      await _requireCafeAvailable(cafeId);
       return _listActiveRewards(request, cafeId);
     }
 
@@ -271,6 +328,7 @@ class _LoyaltyRequest {
         segments[4] == 'redemption-requests' &&
         request.method == 'POST') {
       final accountId = await _authenticate(request);
+      await _requireCafeAvailable(cafeId);
       return _createRedemptionRequest(request, cafeId, accountId);
     }
 
@@ -285,20 +343,24 @@ class _LoyaltyRequest {
     throw const ApiException(404, 'NOT_FOUND', 'Route not found.');
   }
 
-  Future<Response> _createAccount(Request request) async {
-    final name = body['name'];
-    final email = body['email'];
-    final password = body['password'];
+  ({String name, String email, String password}) _accountInput(
+    Map<String, Object?> input, {
+    String prefix = '',
+  }) {
+    final name = input['name'];
+    final email = input['email'];
+    final password = input['password'];
     final fields = <String, String>{};
     if (name is! String || name.trim().length < 2 || name.trim().length > 120) {
-      fields['name'] = 'Enter your name.';
+      fields['${prefix}name'] = 'Enter a name between 2 and 120 characters.';
     }
     final normalizedEmail = email is String ? email.trim().toLowerCase() : '';
-    if (normalizedEmail.length > 254 ||
-        !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(normalizedEmail)) {
-      fields['email'] = 'Enter a valid email address.';
+    if (!isValidAccountEmail(normalizedEmail)) {
+      fields['${prefix}email'] = 'Enter a valid email address.';
     }
-    if (!_validPassword(password)) fields['password'] = _passwordRequirements;
+    if (!isValidAccountPassword(password)) {
+      fields['${prefix}password'] = accountPasswordRequirements;
+    }
     if (fields.isNotEmpty) {
       throw ApiException(
         400,
@@ -307,15 +369,22 @@ class _LoyaltyRequest {
         fields: fields,
       );
     }
-    final WriteResult inserted;
+    return (
+      name: (name as String).trim(),
+      email: normalizedEmail,
+      password: password as String,
+    );
+  }
+
+  Future<int> _insertAccount(
+    ({String name, String email, String password}) account,
+  ) async {
     try {
-      inserted = await db.execute(
-        'INSERT INTO accounts(email, display_name, password_hash) VALUES (?, ?, ?)',
-        [
-          normalizedEmail,
-          (name as String).trim(),
-          hashPassword(password as String),
-        ],
+      return await insertPasswordAccount(
+        db,
+        name: account.name,
+        email: account.email,
+        password: account.password,
       );
     } on DuplicateKey {
       throw const ApiException(
@@ -324,13 +393,147 @@ class _LoyaltyRequest {
         'An account already uses that email.',
       );
     }
+  }
+
+  Future<Response> _createAccount(Request request) async {
+    final account = _accountInput(body);
     return _json(201, {
       'account': {
-        'id': inserted.insertId,
-        'name': name.trim(),
-        'email': normalizedEmail,
+        'id': await _insertAccount(account),
+        'name': account.name,
+        'email': account.email,
       },
     });
+  }
+
+  void _checkFields(Map<String, Object?> input, Set<String> allowed) {
+    for (final key in input.keys) {
+      if (!allowed.contains(key)) {
+        throw ApiException(400, 'VALIDATION_ERROR', 'Unsupported field: $key.');
+      }
+    }
+  }
+
+  Future<Response> _registerCafe() async {
+    _checkFields(body, {'owner', 'cafe'});
+    final owner = body['owner'];
+    final cafe = body['cafe'];
+    if (owner is! Map<String, Object?> || cafe is! Map<String, Object?>) {
+      throw const ApiException(
+        400,
+        'VALIDATION_ERROR',
+        'Owner and café details are required.',
+      );
+    }
+    _checkFields(owner, {'name', 'email', 'password'});
+    _checkFields(cafe, {'name', 'location', 'description'});
+    final account = _accountInput(owner, prefix: 'owner.');
+    final name = cafe['name'];
+    final location = cafe['location'];
+    final description = cafe['description'];
+    final fields = <String, String>{};
+    if (name is! String || name.trim().isEmpty || name.trim().length > 120) {
+      fields['cafe.name'] = 'Enter a café name of up to 120 characters.';
+    }
+    if (location != null &&
+        (location is! String || location.trim().length > 254)) {
+      fields['cafe.location'] = 'Use up to 254 characters.';
+    }
+    if (description != null &&
+        (description is! String || description.trim().length > 2000)) {
+      fields['cafe.description'] = 'Use up to 2,000 characters.';
+    }
+    if (fields.isNotEmpty) {
+      throw ApiException(
+        400,
+        'VALIDATION_ERROR',
+        'Please correct the highlighted fields.',
+        fields: fields,
+      );
+    }
+    final accountId = await _insertAccount(account);
+    final cafeName = (name as String).trim();
+    final cafeLocation = (location as String?)?.trim();
+    final cafeDescription = (description as String?)?.trim();
+    final cafeId = (await db.execute(
+      'INSERT INTO cafes(name, location, description) VALUES (?, ?, ?)',
+      [cafeName, cafeLocation, cafeDescription],
+    )).insertId;
+    await db.execute(
+      "INSERT INTO staff(cafe_id, account_id, role) VALUES (?, ?, 'manager')",
+      [cafeId, accountId],
+    );
+    await db.execute(
+      '''INSERT INTO cafe_earning_rules(cafe_id, points_per_dollar, rounding_mode, updated_at)
+         VALUES (?, 1, 'FLOOR', ?)''',
+      [cafeId, utcTimestamp(_clock())],
+    );
+    return _json(201, {
+      'owner': await _accountJson(accountId),
+      'cafe': {
+        'id': cafeId,
+        'name': cafeName,
+        'location': cafeLocation,
+        'description': cafeDescription,
+      },
+    });
+  }
+
+  Future<Response> _listStaff(int cafeId) async {
+    final assignments = await db.select(
+      '''SELECT a.id, a.display_name, a.email, s.is_active
+         FROM staff s JOIN accounts a ON a.id = s.account_id
+         WHERE s.cafe_id = ? AND s.role = 'staff' ORDER BY a.display_name, a.id''',
+      [cafeId],
+    );
+    return _json(200, {
+      'staff': [
+        for (final assignment in assignments)
+          {
+            'accountId': assignment['id'],
+            'name': assignment['display_name'],
+            'email': assignment['email'],
+            'isActive': assignment['is_active'] == 1,
+          },
+      ],
+    });
+  }
+
+  Future<Response> _createStaff(int cafeId) async {
+    _checkFields(body, {'name', 'email', 'password'});
+    final account = _accountInput(body);
+    final accountId = await _insertAccount(account);
+    await db.execute(
+      "INSERT INTO staff(cafe_id, account_id, role) VALUES (?, ?, 'staff')",
+      [cafeId, accountId],
+    );
+    return _json(201, {
+      'staff': {
+        'accountId': accountId,
+        'name': account.name,
+        'email': account.email,
+        'isActive': true,
+      },
+    });
+  }
+
+  Future<Response> _deactivateStaff(int cafeId, int? accountId) async {
+    final assignment = await db.select(
+      "SELECT account_id FROM staff WHERE cafe_id=? AND account_id=? AND role='staff'",
+      [cafeId, accountId],
+    );
+    if (assignment.isEmpty) {
+      throw const ApiException(
+        404,
+        'STAFF_NOT_FOUND',
+        'Staff assignment not found.',
+      );
+    }
+    await db.execute(
+      "UPDATE staff SET is_active=0 WHERE cafe_id=? AND account_id=? AND role='staff'",
+      [cafeId, accountId],
+    );
+    return Response(204);
   }
 
   Future<Response> _createSession(Request request) async {
@@ -377,16 +580,6 @@ class _LoyaltyRequest {
   Future<Response> _me(int accountId) async =>
       _json(200, {'user': await _accountJson(accountId)});
 
-  static const _passwordRequirements =
-      'Use 8–128 characters with a capital letter and a number.';
-
-  bool _validPassword(Object? value) =>
-      value is String &&
-      value.length >= 8 &&
-      value.length <= 128 &&
-      RegExp('[A-Z]').hasMatch(value) &&
-      RegExp('[0-9]').hasMatch(value);
-
   Future<Response> _updateName(int accountId) async {
     final name = body['name'];
     if (name is! String || name.trim().length < 2 || name.trim().length > 120) {
@@ -422,8 +615,12 @@ class _LoyaltyRequest {
         'Enter your current password.',
       );
     }
-    if (!_validPassword(newPassword)) {
-      throw const ApiException(400, 'VALIDATION_ERROR', _passwordRequirements);
+    if (!isValidAccountPassword(newPassword)) {
+      throw const ApiException(
+        400,
+        'VALIDATION_ERROR',
+        accountPasswordRequirements,
+      );
     }
     if (oldPassword == newPassword) {
       throw const ApiException(
@@ -532,17 +729,30 @@ class _LoyaltyRequest {
       'SELECT id, email, display_name FROM accounts WHERE id = ?',
       [accountId],
     )).first;
+    final now = utcTimestamp(_clock());
     final roles = await db.select(
-      'SELECT cafe_id, role FROM staff WHERE account_id = ? ORDER BY cafe_id',
-      [accountId],
+      '''SELECT s.cafe_id, s.role, c.name AS cafe_name,
+                CASE WHEN $_activePeriod THEN 1 ELSE 0 END AS operational
+         FROM staff s JOIN cafes c ON c.id=s.cafe_id
+         LEFT JOIN cafe_subscriptions cs ON cs.cafe_id=s.cafe_id
+         WHERE s.account_id=? AND s.is_active=1 ORDER BY s.cafe_id''',
+      [now, now, accountId],
     );
     return {
       'id': account['id'],
       'email': account['email'],
       'name': account['display_name'],
+      'operationalCafeIds': [
+        for (final role in roles)
+          if (role['operational'] == 1) role['cafe_id'],
+      ],
       'roles': [
         for (final role in roles)
-          {'cafeId': role['cafe_id'], 'role': role['role']},
+          {
+            'cafeId': role['cafe_id'],
+            'role': role['role'],
+            'cafeName': role['cafe_name'],
+          },
       ],
     };
   }
@@ -556,28 +766,57 @@ class _LoyaltyRequest {
     return Response(204);
   }
 
-  Future<Response> _listCafes(Request request) async {
-    final accountId = await _optionalAccount(request);
-    final rows = await db.select(
-      '''SELECT c.id, c.name, c.location, CAST(c.description AS CHAR) AS description,
-      m.public_member_id, m.points_balance
-      FROM cafes c LEFT JOIN memberships m ON m.cafe_id=c.id AND m.account_id=?
-      ORDER BY c.id''',
-      [accountId ?? -1],
+  Future<Response> _listCafes(
+    int? accountId, {
+    bool membershipsOnly = false,
+  }) async {
+    final rows = await _visibleCafes(
+      accountId,
+      membershipsOnly: membershipsOnly,
     );
-    return _json(200, {
-      'cafes': [for (final row in rows) _cafeJson(row)],
-    });
+    return _json(200, {'cafes': rows.map(_cafeJson).toList()});
   }
 
   Future<Response> _cafeDetail(Request request, int cafeId) async {
-    final accountId = await _optionalAccount(request);
-    final rows = await db.select(
-      '''SELECT c.id, c.name, c.location, CAST(c.description AS CHAR) AS description, m.public_member_id, m.points_balance
-      FROM cafes c LEFT JOIN memberships m ON m.cafe_id=c.id AND m.account_id=? WHERE c.id=?''',
-      [accountId ?? -1, cafeId],
+    final rows = await _visibleCafes(
+      await _optionalAccount(request),
+      cafeId: cafeId,
     );
-    return _json(200, {'cafe': _cafeJson(rows.first)});
+    if (rows.isEmpty) throw _cafeUnavailable;
+    return _json(200, {'cafe': _cafeJson(rows.single)});
+  }
+
+  // Discovery is public and operational only. A member can still read their
+  // own membership context when its café is unavailable.
+  Future<List<Row>> _visibleCafes(
+    int? accountId, {
+    int? cafeId,
+    bool membershipsOnly = false,
+  }) {
+    final now = utcTimestamp(_clock());
+    final visibility = membershipsOnly
+        ? 'm.id IS NOT NULL'
+        : cafeId == null
+        ? '($_activePeriod)'
+        : '(($_activePeriod) OR m.id IS NOT NULL)';
+    return db.select(
+      '''
+      SELECT c.id, c.name, c.location, CAST(c.description AS CHAR) AS description,
+             m.public_member_id, m.points_balance,
+             CASE WHEN $_activePeriod THEN 1 ELSE 0 END AS operational
+      FROM cafes c
+      LEFT JOIN memberships m ON m.cafe_id=c.id AND m.account_id=?
+      LEFT JOIN cafe_subscriptions cs ON cs.cafe_id=c.id
+      WHERE $visibility ${cafeId == null ? '' : 'AND c.id=?'} ORDER BY c.id
+      ''',
+      [
+        now,
+        now,
+        accountId ?? -1,
+        if (!membershipsOnly) ...[now, now],
+        ?cafeId,
+      ],
+    );
   }
 
   Map<String, Object?> _cafeJson(Row row) => {
@@ -585,6 +824,7 @@ class _LoyaltyRequest {
     'name': row['name'],
     'location': row['location'],
     'description': row['description'],
+    'isAvailable': row['operational'] == 1,
     'isMember': row['public_member_id'] != null,
     'memberId': row['public_member_id'],
     'pointsBalance': row['points_balance'] ?? 0,
@@ -675,7 +915,7 @@ class _LoyaltyRequest {
     required bool managerOnly,
   }) async {
     final rows = await db.select(
-      'SELECT role FROM staff WHERE account_id = ? AND cafe_id = ?',
+      'SELECT role FROM staff WHERE account_id = ? AND cafe_id = ? AND is_active = 1',
       [accountId, cafeId],
     );
     final allowed =
@@ -879,9 +1119,12 @@ class _LoyaltyRequest {
     int? requestId,
   ) async {
     final rows = await db.select(
-      '''SELECT rr.consumed_at, rr.expires_at FROM redemption_requests rr
-      JOIN memberships m ON m.id=rr.membership_id AND m.cafe_id=rr.cafe_id
-      WHERE rr.id=? AND rr.cafe_id=? AND m.account_id=?''',
+      '''SELECT rr.consumed_at, rr.expires_at, rr.points_cost_snapshot,
+                r.is_active, r.points_cost, m.points_balance
+         FROM redemption_requests rr
+         JOIN memberships m ON m.id=rr.membership_id AND m.cafe_id=rr.cafe_id
+         JOIN rewards r ON r.id=rr.reward_id AND r.cafe_id=rr.cafe_id
+         WHERE rr.id=? AND rr.cafe_id=? AND m.account_id=?''',
       [requestId, cafeId, accountId],
     );
     if (rows.isEmpty) {
@@ -892,15 +1135,26 @@ class _LoyaltyRequest {
       );
     }
     final row = rows.single;
-    final expired = !DateTime.parse(row['expires_at'] as String)
-        .isAfter(_clock());
-    return _json(200, {
-      'status': row['consumed_at'] != null
-          ? 'CONFIRMED'
-          : expired
-          ? 'EXPIRED'
-          : 'PENDING',
-    });
+    final status = switch (row) {
+      {'consumed_at': final String _} => 'CONFIRMED',
+      {'expires_at': final String expiry}
+          when !DateTime.parse(expiry).isAfter(_clock()) =>
+        'EXPIRED',
+      _ => await _pendingRedemptionStatus(cafeId, row),
+    };
+    return _json(200, {'status': status});
+  }
+
+  Future<String> _pendingRedemptionStatus(int cafeId, Row row) async {
+    if (!await _isCafeAvailable(cafeId)) return 'CAFE_UNAVAILABLE';
+    if (row['is_active'] != 1) return 'REWARD_UNAVAILABLE';
+    if (row['points_cost'] != row['points_cost_snapshot']) {
+      return 'REWARD_CHANGED';
+    }
+    if ((row['points_balance'] as int) < (row['points_cost_snapshot'] as int)) {
+      return 'INSUFFICIENT_POINTS';
+    }
+    return 'PENDING';
   }
 
   Future<Response> _confirmRedemption(Request request, int cafeId) async {
@@ -923,6 +1177,7 @@ class _LoyaltyRequest {
       [hashSecret(token.replaceFirst('PHERK_REWARD:', '')), cafeId],
     );
     if (rows.isEmpty) {
+      await _requireCafeAvailable(cafeId);
       throw const ApiException(
         404,
         'REDEMPTION_NOT_FOUND',
@@ -947,6 +1202,7 @@ class _LoyaltyRequest {
         'This redemption code was already used.',
       );
     }
+    await _requireCafeAvailable(cafeId);
     if (!DateTime.parse(pending['expires_at'] as String).isAfter(_clock())) {
       throw const ApiException(
         410,
@@ -1054,6 +1310,15 @@ class _LoyaltyRequest {
     final memberId = value.startsWith('PHERK_MEMBER:')
         ? value.substring(13)
         : value.toUpperCase();
+    if (memberId.trim().isEmpty ||
+        memberId.length > 48 ||
+        memberId.contains(':')) {
+      throw const ApiException(
+        400,
+        'VALIDATION_ERROR',
+        'Enter a valid member ID or scan the membership QR.',
+      );
+    }
     final rows = await db.select(
       '''SELECT m.public_member_id, m.points_balance, a.display_name
       FROM memberships m JOIN accounts a ON a.id=m.account_id
@@ -1106,6 +1371,11 @@ class _LoyaltyRequest {
       );
     }
     final normalized = (receipt as String).trim().toUpperCase();
+    final prior = await db.select(
+      'SELECT * FROM purchases WHERE cafe_id=? AND receipt_normalized=?',
+      [cafeId, normalized],
+    );
+    if (prior.isEmpty) await _requireCafeAvailable(cafeId);
     final memberRows = await db.select(
       'SELECT * FROM memberships WHERE cafe_id=? AND public_member_id=?',
       [cafeId, (memberId as String).trim().toUpperCase()],
@@ -1118,10 +1388,6 @@ class _LoyaltyRequest {
       );
     }
     final member = memberRows.first;
-    final prior = await db.select(
-      'SELECT * FROM purchases WHERE cafe_id=? AND receipt_normalized=?',
-      [cafeId, normalized],
-    );
     if (prior.isNotEmpty) {
       final purchase = prior.first;
       if (purchase['membership_id'] != member['id'] ||
@@ -1319,46 +1585,6 @@ class _LoyaltyRequest {
     });
   }
 
-  Future<Response> _dashboard(int cafeId) async {
-    Future<int> count(String sql) async {
-      final value = (await db.select(sql, [cafeId])).single['metric'];
-      return _wholeNumber(value);
-    }
-
-    final metrics = {
-      'totalMembers': await count(
-        'SELECT COUNT(*) AS metric FROM memberships WHERE cafe_id=?',
-      ),
-      'recordedPurchases': await count(
-        'SELECT COUNT(*) AS metric FROM purchases WHERE cafe_id=?',
-      ),
-      'totalPointsIssued': await count(
-        "SELECT COALESCE(SUM(delta),0) AS metric FROM points WHERE cafe_id=? AND type='earned'",
-      ),
-      'confirmedRedemptions': await count(
-        'SELECT COUNT(*) AS metric FROM redemptions WHERE cafe_id=?',
-      ),
-    };
-    final recent = await db.select(
-      '''SELECT p.description, p.delta, p.created_at, m.public_member_id
-      FROM points p JOIN memberships m ON m.id=p.membership_id AND m.cafe_id=p.cafe_id
-      WHERE p.cafe_id=? ORDER BY p.created_at DESC, p.id DESC LIMIT 10''',
-      [cafeId],
-    );
-    return _json(200, {
-      'metrics': metrics,
-      'recentActivity': [
-        for (final row in recent)
-          {
-            'description': row['description'],
-            'delta': row['delta'],
-            'memberId': row['public_member_id'],
-            'createdAt': row['created_at'],
-          },
-      ],
-    });
-  }
-
   Future<Response> _redemptionPreview(Request request, int cafeId) async {
     final token = body['token'];
     if (token is! String || token.trim().isEmpty) {
@@ -1514,7 +1740,19 @@ class _LoyaltyRequest {
 }
 
 Future<Map<String, Object?>> _body(Request request) async {
-  final text = await request.readAsString();
+  const limit = 32 * 1024;
+  const tooLarge = ApiException(
+    413,
+    'REQUEST_TOO_LARGE',
+    'Request body exceeds 32 KiB.',
+  );
+  if ((request.contentLength ?? 0) > limit) throw tooLarge;
+  final body = BytesBuilder(copy: false);
+  await for (final chunk in request.read()) {
+    if (body.length + chunk.length > limit) throw tooLarge;
+    body.add(chunk);
+  }
+  final text = utf8.decode(body.takeBytes());
   if (text.trim().isEmpty) return {};
   final decoded = jsonDecode(text);
   if (decoded is! Map<String, dynamic>) throw const FormatException();

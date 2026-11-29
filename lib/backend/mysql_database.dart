@@ -105,8 +105,9 @@ class MySqlDatabase implements LoyaltyDatabase {
           [version],
         );
         if (applied.isNotEmpty) continue;
-        // MySQL commits DDL implicitly. Baseline CREATE statements can resume
-        // after interruption. Keep this directory to plain DDL statements.
+        // MySQL commits DDL implicitly. Keep each migration safe to replay if
+        // startup stops before its version is recorded, and use SQL statements
+        // that can be split on semicolons.
         final sql = (await file.readAsLines())
             .where((line) => !line.trimLeft().startsWith('--'))
             .join('\n');

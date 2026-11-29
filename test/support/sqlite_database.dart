@@ -100,7 +100,7 @@ class SqliteTestDatabase implements LoyaltyDatabase {
   /// Repeatable review fixtures. Rerunning never adds transactional rows or
   /// changes existing balances.
   void seedDemo() {
-    final now = DateTime.now().toUtc().toIso8601String();
+    final now = utcTimestamp(DateTime.now());
     final expiry = DateTime.now()
         .toUtc()
         .add(const Duration(days: 30))
@@ -133,6 +133,15 @@ class SqliteTestDatabase implements LoyaltyDatabase {
           '''INSERT INTO cafes(id, name, location, description) VALUES (?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET name=excluded.name, location=excluded.location, description=excluded.description''',
           [cafe.$1, cafe.$2, cafe.$3, cafe.$4],
+        );
+      }
+      for (final id in [1, 2]) {
+        db.execute(
+          '''
+          INSERT OR IGNORE INTO cafe_subscriptions(cafe_id, started_at, renews_at)
+          VALUES (?, '2000-01-01T00:00:00.000000Z', '2099-01-01T00:00:00.000000Z')
+          ''',
+          [id],
         );
       }
       const accounts = [

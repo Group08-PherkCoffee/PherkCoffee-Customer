@@ -15,18 +15,44 @@ class _CafeDetail extends StatefulWidget {
   State<_CafeDetail> createState() => _CafeDetailState();
 }
 
-class _CafeDetailState extends State<_CafeDetail> {
+class _CafeDetailState extends State<_CafeDetail> with WidgetsBindingObserver {
   String get _path => '$_api/cafes/${widget.initialCafe['id']}';
   late Future<(_Json, List<_Json>)> _future = _fetch();
   bool _joining = false;
   String? _error;
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        MobileViewportGuard.isSupported(context)) {
+      unawaited(_reload());
+    }
+  }
+
   Future<(_Json, List<_Json>)> _fetch() async {
-    final result = await Future.wait([
-      widget.api.get(_path),
-      widget.api.get('$_path/rewards'),
-    ]);
-    return (result[0]['cafe'] as _Json, _items(result[1], 'rewards'));
+    final cafe = (await widget.api.get(_path))['cafe'] as _Json;
+    if (cafe['isAvailable'] == false) return (cafe, const <_Json>[]);
+    try {
+      return (cafe, _items(await widget.api.get('$_path/rewards'), 'rewards'));
+    } on ApiError catch (error) {
+      if (error.code != 'CAFE_UNAVAILABLE' || cafe['isMember'] != true) rethrow;
+      // The café may expire between the detail and reward reads.
+      final updated = (await widget.api.get(_path))['cafe'] as _Json;
+      return (updated, const <_Json>[]);
+    }
   }
 
   Future<void> _reload() async {
@@ -69,7 +95,16 @@ class _CafeDetailState extends State<_CafeDetail> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Café details')),
+    appBar: AppBar(
+      title: const Text('Café details'),
+      actions: [
+        IconButton(
+          tooltip: 'Refresh café',
+          onPressed: _reload,
+          icon: const Icon(Icons.refresh),
+        ),
+      ],
+    ),
     body: FutureBuilder<(_Json, List<_Json>)>(
       future: _future,
       builder: (context, snapshot) {
@@ -78,27 +113,57 @@ class _CafeDetailState extends State<_CafeDetail> {
         final location = cafe['location'] as String?;
         final description = cafe['description'] as String?;
         final member = cafe['isMember'] == true;
+        final available = cafe['isAvailable'] != false;
         return _PageList(
           refresh: _reload,
           children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: _CafeArt(cafeId: cafe['id'] as int, size: 88),
-            ),
-            const SizedBox(height: 16),
-            if (location != null && location.isNotEmpty)
-              Text(
-                location,
-                style: TextStyle(
-                  color: context.colors.primary,
-                  fontWeight: FontWeight.w700,
-                ),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Stack(
+                alignment: Alignment.bottomLeft,
+                children: [
+                  Positioned.fill(
+                    child: _CafeArt(cafeId: cafe['id'] as int, size: null),
+                  ),
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.transparent,
+                            PherkColors.espresso.withValues(alpha: .92),
+                          ],
+                          stops: const [.4, 1],
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 174),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          heightFactor: 1,
+                          child: Text(
+                            cafe['name'] as String,
+                            style: Theme.of(context).textTheme.headlineMedium
+                                ?.copyWith(color: PherkColors.white),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            const SizedBox(height: 6),
-            Text(
-              cafe['name'] as String,
-              style: Theme.of(context).textTheme.displaySmall,
             ),
+            const SizedBox(height: 12),
+            if (location != null && location.isNotEmpty)
+              Text(location, style: Theme.of(context).textTheme.labelLarge),
             if (description != null && description.isNotEmpty) ...[
               const SizedBox(height: 10),
               Text(description),
@@ -109,18 +174,21 @@ class _CafeDetailState extends State<_CafeDetail> {
             else if (snapshot.connectionState != ConnectionState.done)
               const Center(child: CircularProgressIndicator())
             else
-              LayoutBuilder(
-                builder: (context, constraints) {
+              Builder(
+                builder: (context) {
                   final membership = member
                       ? _MemberPanel(
+                          cafeName: cafe['name'] as String,
                           balance: cafe['pointsBalance'] as int,
-                          showCode: () => _open(
-                            _MembershipCode(
-                              api: widget.api,
-                              path: _path,
-                              cafe: cafe,
-                            ),
-                          ),
+                          showCode: !available
+                              ? null
+                              : () => _open(
+                                  _MembershipCode(
+                                    api: widget.api,
+                                    path: _path,
+                                    cafe: cafe,
+                                  ),
+                                ),
                         )
                       : _Notice(
                           icon: Icons.loyalty_outlined,
@@ -172,23 +240,21 @@ class _CafeDetailState extends State<_CafeDetail> {
                       ],
                     ],
                   );
-                  return constraints.maxWidth >= 660
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(width: 300, child: membership),
-                            const SizedBox(width: 36),
-                            Expanded(child: catalog),
-                          ],
-                        )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            membership,
-                            const SizedBox(height: 28),
-                            catalog,
-                          ],
-                        );
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      membership,
+                      const SizedBox(height: 28),
+                      if (available)
+                        catalog
+                      else
+                        const _Notice(
+                          icon: Icons.storefront_outlined,
+                          title: 'Café temporarily unavailable',
+                          message: 'Your points and activity are still available. Earning and redemption are paused.',
+                        ),
+                    ],
+                  );
                 },
               ),
           ],
@@ -199,45 +265,52 @@ class _CafeDetailState extends State<_CafeDetail> {
 }
 
 class _MemberPanel extends StatelessWidget {
-  const _MemberPanel({required this.balance, required this.showCode});
+  const _MemberPanel({
+    required this.balance,
+    required this.showCode,
+    required this.cafeName,
+  });
+  final String cafeName;
   final int balance;
-  final VoidCallback showCode;
+  final VoidCallback? showCode;
 
   @override
   Widget build(BuildContext context) => Container(
     decoration: BoxDecoration(
-      color: context.isDark ? context.colors.surfaceContainerHigh : _coffee,
-      borderRadius: BorderRadius.circular(16),
+      color: PherkColors.roast,
+      borderRadius: BorderRadius.circular(20),
     ),
-    padding: const EdgeInsets.all(22),
+    padding: const EdgeInsets.all(24),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'Points balance',
-          style: TextStyle(
-            color: context.isDark ? context.colors.onSurfaceVariant : _sand,
-          ),
+          cafeName,
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(color: _paper),
         ),
+        const SizedBox(height: 12),
+        const Text('Points balance', style: TextStyle(color: _gold)),
         const SizedBox(height: 4),
         Text(
           '$balance',
           style: Theme.of(context).textTheme.displaySmall?.copyWith(
-            color: context.isDark ? context.colors.onSurface : _paper,
+            color: _paper,
+            fontSize: 38,
+            fontFeatures: pherkNumerals,
           ),
         ),
-        const SizedBox(height: 20),
-        FilledButton.tonalIcon(
-          style: FilledButton.styleFrom(
-            backgroundColor: context.isDark ? context.colors.primary : _sand,
-            foregroundColor: context.isDark
-                ? context.colors.onPrimary
-                : _coffee,
+        if (showCode != null) const SizedBox(height: 20),
+        if (showCode != null)
+          FilledButton.tonalIcon(
+            style: FilledButton.styleFrom(
+              backgroundColor: _gold,
+              foregroundColor: _coffee,
+            ),
+            onPressed: showCode,
+            icon: const Icon(Icons.qr_code_2),
+            label: const Text('Show member QR'),
           ),
-          onPressed: showCode,
-          icon: const Icon(Icons.qr_code_2),
-          label: const Text('Show member QR'),
-        ),
       ],
     ),
   );
@@ -286,16 +359,16 @@ class _RewardRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 16),
-          IconButton.filledTonal(
-            onPressed: eligible ? use : null,
-            tooltip: eligible ? 'Redeem' : 'Reward locked',
-            icon: const Icon(Icons.redeem_outlined),
-            style: IconButton.styleFrom(
-              minimumSize: const Size.square(48),
-              backgroundColor: colors.secondaryContainer,
-              foregroundColor: colors.primary,
+          if (eligible)
+            Tooltip(
+              message: 'Redeem',
+              child: FilledButton(onPressed: use, child: const Text('Redeem')),
+            )
+          else
+            const Tooltip(
+              message: 'Reward locked',
+              child: ExcludeSemantics(child: Icon(Icons.lock_outline_rounded)),
             ),
-          ),
         ],
       ),
     );
@@ -377,6 +450,7 @@ class _QrPanel extends StatelessWidget {
             aspectRatio: 1,
             child: QrImageView(
               data: payload,
+              padding: const EdgeInsets.all(20),
               backgroundColor: Colors.white,
               semanticsLabel: 'Code for the café counter',
             ),
@@ -404,30 +478,82 @@ class _RewardCode extends StatefulWidget {
   State<_RewardCode> createState() => _RewardCodeState();
 }
 
-class _RewardCodeState extends State<_RewardCode> {
+class _RewardCodeState extends State<_RewardCode> with WidgetsBindingObserver {
   Timer? _timer;
   final _elapsed = Stopwatch();
   Duration _validFor = Duration.zero;
   Duration get _remaining => _validFor - _elapsed.elapsed;
   _Json? _code;
   String? _error;
-  bool _confirmed = false;
+  String? _statusError;
+  String? _status;
+  Future<_Json>? _balance;
   bool _checking = false;
   bool _loading = false;
+  bool _supported = true;
+  bool _foreground = true;
   int _ticks = 0;
+
+  bool get _pending => _code != null && _status == null;
+  bool get _visible => _supported && _foreground;
 
   @override
   void initState() {
     super.initState();
-    _generate();
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    unawaited(_generate());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final supported = MobileViewportGuard.isSupported(context);
+    if (_supported == supported) return;
+    _supported = supported;
+    _updatePolling();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground == foreground) return;
+    _foreground = foreground;
+    _updatePolling();
+  }
+
+  void _updatePolling() {
+    if (!_visible) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    if (_pending) {
+      _startPolling();
+      unawaited(_check());
+    }
+  }
+
+  void _startPolling() {
+    if (!_visible || !_pending || _timer != null) return;
+    _ticks = 0;
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      setState(() {});
+      if (++_ticks % 3 == 0 || _remaining <= Duration.zero) {
+        unawaited(_check());
+      }
+    });
   }
 
   Future<void> _generate() async {
-    if (_loading) return;
-    _timer?.cancel();
+    if (_loading || _checking) return;
+    _stopPolling();
     setState(() {
       _loading = true;
       _error = null;
+      _statusError = null;
+      _status = null;
       _code = null;
     });
     try {
@@ -442,48 +568,74 @@ class _RewardCodeState extends State<_RewardCode> {
       _elapsed
         ..reset()
         ..start();
-      _ticks = 0;
       setState(() => _code = code);
-      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        setState(() {});
-        if (_remaining.inMilliseconds <= 0) {
-          _timer?.cancel();
-          unawaited(_check());
-        } else if (++_ticks % 3 == 0) {
-          unawaited(_check());
-        }
-      });
-    } catch (error) {
-      if (mounted) setState(() => _error = _message(error));
+      _startPolling();
+    } on ApiError catch (error) {
+      if (mounted) {
+        setState(() {
+          if (_unusableStatuses.contains(error.code)) {
+            _status = error.code;
+          } else {
+            _error = _message(error);
+          }
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
+  static const _unusableStatuses = {
+    'CAFE_UNAVAILABLE',
+    'REWARD_UNAVAILABLE',
+    'REWARD_CHANGED',
+    'INSUFFICIENT_POINTS',
+    'REWARD_NOT_FOUND',
+  };
+
   Future<void> _check() async {
     final code = _code;
-    if (_checking || code == null || _confirmed) return;
+    if (_checking || !_pending || !_visible || code == null) return;
     _checking = true;
     try {
-      final status = await widget.api.get(
+      final response = await widget.api.get(
         '${widget.path}/redemption-requests/${code['requestId']}',
       );
-      if (mounted &&
-          identical(code, _code) &&
-          status['status'] == 'CONFIRMED') {
-        _timer?.cancel();
-        setState(() => _confirmed = true);
+      if (!mounted || !identical(code, _code)) return;
+      final status = response['status'] as String;
+      if (status != 'PENDING') _stopPolling();
+      setState(() {
+        _statusError = null;
+        _status = status == 'PENDING' ? null : status;
+        if (status == 'CONFIRMED') _balance = _loadBalance();
+      });
+    } on ApiError catch (error) {
+      if (!mounted || !identical(code, _code)) return;
+      if (error.status == 404) {
+        _stopPolling();
+        setState(() => _status = 'INVALID');
+      } else {
+        if (_remaining <= Duration.zero) _stopPolling();
+        setState(
+          () => _statusError = 'Could not check the reward status. Try again.',
+        );
       }
-    } catch (_) {
-      // The current code remains usable while a status check is offline.
     } finally {
       _checking = false;
     }
   }
 
+  Future<_Json> _loadBalance() => widget.api.get('${widget.path}/membership');
+
+  void _stopPolling() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
   @override
   void dispose() {
-    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _stopPolling();
     _elapsed.stop();
     super.dispose();
   }
@@ -503,11 +655,11 @@ class _RewardCodeState extends State<_RewardCode> {
           _SectionTitle(rewardName),
           Text('${widget.cafe['name']} · $pointsCost points'),
           const SizedBox(height: 24),
-          if (_confirmed)
+          if (_status == 'CONFIRMED')
             _Notice(
               icon: Icons.check_circle_outline,
               title: 'Reward redeemed',
-              message: 'Your points balance and activity have been updated.',
+              message: 'The café confirmed your reward.',
               action: FilledButton(
                 onPressed: () => Navigator.pop(context),
                 child: const Text('Back to café'),
@@ -517,17 +669,32 @@ class _RewardCodeState extends State<_RewardCode> {
             const Center(child: CircularProgressIndicator())
           else if (_error != null)
             _loadError(_error, _generate)
-          else if (expired)
+          else if (_status != null)
             _Notice(
               icon: Icons.timer_off_outlined,
-              title: 'Code expired',
-              message: 'Get a new code to redeem this reward.',
+              title: _status == 'EXPIRED'
+                  ? 'Code expired'
+                  : 'Reward unavailable',
+              message: switch (_status) {
+                'EXPIRED' => 'Get a new code to redeem this reward.',
+                'CAFE_UNAVAILABLE' =>
+                  'This café is temporarily unavailable for loyalty activity.',
+                'REWARD_CHANGED' => 'This reward changed. Return to the café to see current requirements.',
+                'INSUFFICIENT_POINTS' =>
+                  'Your current balance is too low for this reward.',
+                'REWARD_UNAVAILABLE' => 'This reward is currently paused.',
+                _ => 'Return to the café to check current reward availability.',
+              },
               action: FilledButton(
-                onPressed: _generate,
-                child: const Text('Get a new code'),
+                onPressed: _status == 'EXPIRED'
+                    ? _generate
+                    : () => Navigator.pop(context),
+                child: Text(
+                  _status == 'EXPIRED' ? 'Get a new code' : 'Back to café',
+                ),
               ),
             )
-          else if (_code != null) ...[
+          else if (_code != null && !expired) ...[
             const Text(
               'Show this one-time code at the counter. Points are deducted when the barista confirms.',
             ),
@@ -536,6 +703,12 @@ class _RewardCodeState extends State<_RewardCode> {
               payload: _code!['qrPayload'] as String,
               footer: Text(
                 'Expires in ${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontFeatures: pherkNumerals,
+                  color: seconds <= 30
+                      ? PherkColors.caramel
+                      : PherkColors.espresso,
+                ),
               ),
             ),
             TextButton(
@@ -554,6 +727,37 @@ class _RewardCodeState extends State<_RewardCode> {
               child: const Text('Copy reward code'),
             ),
           ],
+          if (_pending) ...[
+            if (expired)
+              const Text(
+                'The QR display time elapsed. Check whether the café confirmed your reward.',
+              ),
+            if (_statusError case final message?) _InlineError(message),
+            OutlinedButton(
+              onPressed: _check,
+              child: const Text('Check reward status'),
+            ),
+          ],
+          if (_balance case final balance?)
+            FutureBuilder<_Json>(
+              future: balance,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return _loadError(
+                    snapshot.error,
+                    () => setState(() {
+                      _balance = _loadBalance();
+                    }),
+                  );
+                }
+                if (snapshot.data?['membership'] case {
+                  'pointsBalance': final int points,
+                }) {
+                  return Text('Updated balance · $points points');
+                }
+                return const SizedBox.shrink();
+              },
+            ),
         ],
       ),
     );

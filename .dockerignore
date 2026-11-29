@@ -1,0 +1,12 @@
+*
+!Dockerfile
+!pubspec.yaml
+!pubspec.lock
+!bin/
+!bin/server.dart
+!bin/local_config.dart
+!lib/
+!lib/backend/
+!lib/backend/**
+!migrations/
+!migrations/*.sql

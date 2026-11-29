@@ -15,6 +15,20 @@ String randomHex(int bytes) {
   ).join();
 }
 
+const accountPasswordRequirements =
+    'Use 8–128 characters with a capital letter and a number.';
+
+bool isValidAccountEmail(String email) =>
+    email.length <= 254 &&
+    RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email);
+
+bool isValidAccountPassword(Object? password) =>
+    password is String &&
+    password.length >= 8 &&
+    password.length <= 128 &&
+    RegExp('[A-Z]').hasMatch(password) &&
+    RegExp('[0-9]').hasMatch(password);
+
 String hashPassword(String password, {String? salt, int iterations = 60000}) {
   final actualSalt = salt ?? randomHex(16);
   final key = _pbkdf2(password, actualSalt, iterations);
@@ -25,7 +39,13 @@ bool verifyPassword(String password, String encoded) {
   final parts = encoded.split(r'$');
   if (parts.length != 4 || parts[0] != 'pbkdf2-sha256') return false;
   final iterations = int.tryParse(parts[1]);
-  if (iterations == null || iterations < 10000) return false;
+  if (iterations == null ||
+      iterations < 10000 ||
+      iterations > 1000000 ||
+      !RegExp(r'^(?:[0-9a-f]{2}){1,64}$').hasMatch(parts[2]) ||
+      !RegExp(r'^[0-9a-f]{64}$').hasMatch(parts[3])) {
+    return false;
+  }
   final calculated = hashPassword(
     password,
     salt: parts[2],
@@ -70,6 +90,19 @@ abstract interface class LoyaltyConnection {
   Future<List<Row>> selectForUpdate(String sql, List<Object?> params);
   Future<WriteResult> execute(String sql, [List<Object?> params = const []]);
   Future<bool> cafeExists(int cafeId, {required bool lock});
+}
+
+Future<int> insertPasswordAccount(
+  LoyaltyConnection db, {
+  required String name,
+  required String email,
+  required String password,
+}) async {
+  final inserted = await db.execute(
+    'INSERT INTO accounts(email, display_name, password_hash) VALUES (?, ?, ?)',
+    [email, name, hashPassword(password)],
+  );
+  return inserted.insertId;
 }
 
 class WriteResult {

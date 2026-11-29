@@ -63,7 +63,6 @@ class _AccountPageState extends State<_AccountPage> {
   @override
   Widget build(BuildContext context) {
     final account = widget.account;
-    final colors = context.colors;
     return _PageList(
       width: 720,
       refresh: account == null ? null : _refresh,
@@ -80,7 +79,7 @@ class _AccountPageState extends State<_AccountPage> {
             ),
           )
         else ...[
-          _SurfaceCard(
+          _SurfaceCard.light(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -93,12 +92,12 @@ class _AccountPageState extends State<_AccountPage> {
                     icon: const Icon(Icons.edit_outlined, size: 20),
                   ),
                 ),
-                Divider(height: 24, color: colors.outlineVariant),
+                const Divider(height: 24, color: PherkColors.line),
                 _AccountField(
                   label: 'Email',
                   value: account['email'] as String? ?? '',
                 ),
-                Divider(height: 24, color: colors.outlineVariant),
+                const Divider(height: 24, color: PherkColors.line),
                 const _AccountField(label: 'Password', value: '••••••••'),
                 Align(
                   alignment: Alignment.centerRight,
@@ -110,9 +109,14 @@ class _AccountPageState extends State<_AccountPage> {
               ],
             ),
           ),
+          const SizedBox(height: 16),
           Align(
             alignment: Alignment.centerRight,
-            child: TextButton.icon(
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                backgroundColor: PherkColors.walnut,
+                foregroundColor: PherkColors.coffeeInk,
+              ),
               onPressed: widget.signOut,
               icon: const Icon(Icons.logout, size: 18),
               label: const Text('Sign out'),
@@ -183,6 +187,7 @@ class _Statistics extends StatelessWidget {
                   icon: Icons.local_cafe_outlined,
                   value: statistics['cafesJoined'] as int,
                   title: 'Cafés joined',
+                  color: PherkColors.mocha,
                 ),
               ),
               const SizedBox(width: 7),
@@ -191,6 +196,7 @@ class _Statistics extends StatelessWidget {
                   icon: Icons.stars_outlined,
                   value: statistics['pointsAcquired'] as int,
                   title: 'Points acquired',
+                  color: PherkColors.umber,
                 ),
               ),
               const SizedBox(width: 7),
@@ -199,6 +205,7 @@ class _Statistics extends StatelessWidget {
                   icon: Icons.redeem_outlined,
                   value: statistics['rewardsRedeemed'] as int,
                   title: 'Rewards redeemed',
+                  color: PherkColors.walnut,
                 ),
               ),
             ],
@@ -208,11 +215,11 @@ class _Statistics extends StatelessWidget {
         Text('Most loyal café', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
         if (favorite == null)
-          const _SurfaceCard(
+          const _SurfaceCard.light(
             child: Text('Earn points at a café and it can appear here.'),
           )
         else
-          _SurfaceCard(
+          _SurfaceCard.light(
             child: Row(
               children: [
                 _CafeArt(cafeId: favorite['id'] as int, size: 52),
@@ -233,14 +240,14 @@ class _Statistics extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         if (reward == null)
-          const _SurfaceCard(
+          const _SurfaceCard.light(
             child: Text('Your highest-cost redemption will appear here.'),
           )
         else
-          _SurfaceCard(
+          _SurfaceCard.light(
             child: Row(
               children: [
-                Icon(Icons.redeem_outlined, color: context.colors.primary),
+                const Icon(Icons.redeem_outlined, color: PherkColors.caramel),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -269,30 +276,34 @@ class _StatTile extends StatelessWidget {
     required this.icon,
     required this.value,
     required this.title,
+    required this.color,
   });
 
   final IconData icon;
   final int value;
   final String title;
+  final Color color;
 
   @override
   Widget build(BuildContext context) => _SurfaceCard(
+    color: color,
     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 13),
     child: Column(
       children: [
-        Icon(icon, color: context.colors.primary, size: 21),
+        Icon(icon, color: PherkColors.coffeeAccent, size: 21),
         const SizedBox(height: 7),
         Text(
           MaterialLocalizations.of(context).formatDecimal(value),
           textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.titleMedium,
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(color: PherkColors.coffeeInk),
         ),
         const SizedBox(height: 4),
         Text(
           title,
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: context.colors.onSurfaceVariant),
+              ?.copyWith(color: PherkColors.coffeeMuted),
         ),
       ],
     ),

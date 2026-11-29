@@ -24,6 +24,7 @@ class ApiClient {
 
   final Uri baseUri;
   String? token;
+  void Function()? onSessionExpired;
   final http.Client _http;
   static const _timeout = Duration(seconds: 12);
 
@@ -63,8 +64,18 @@ class ApiClient {
   Future<Map<String, dynamic>> _send(
     Future<http.Response> Function() request,
   ) async {
+    final session = token;
     try {
       return _decode(await request().timeout(_timeout));
+    } on ApiError catch (error) {
+      if (error.status == 401 &&
+          error.code == 'UNAUTHENTICATED' &&
+          session != null &&
+          token == session) {
+        token = null;
+        onSessionExpired?.call();
+      }
+      rethrow;
     } on TimeoutException {
       throw const ApiError(
         'The PherkCoffee API took too long to respond. Try again.',

@@ -7,14 +7,18 @@ class _Wordmark extends StatelessWidget {
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Icon(Icons.local_cafe_outlined, color: context.colors.primary, size: 23),
+      Icon(
+        Icons.local_cafe_outlined,
+        color: PherkColors.coffeeAccent,
+        size: 23,
+      ),
       const SizedBox(width: 8),
       Flexible(
         child: Text(
           'PherkCoffee',
           overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.headlineSmall
-              ?.copyWith(fontSize: 22),
+              ?.copyWith(fontSize: 22, color: PherkColors.coffeeInk),
         ),
       ),
     ],
@@ -77,20 +81,19 @@ class _Notice extends StatelessWidget {
   final Widget? action;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
+  Widget build(BuildContext context) => _SurfaceCard(
     padding: const EdgeInsets.all(24),
-    decoration: BoxDecoration(
-      color: context.colors.surface,
-      border: Border.all(color: context.colors.outlineVariant),
-      borderRadius: BorderRadius.circular(14),
-    ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, color: context.colors.primary),
+        Icon(icon, color: PherkColors.coffeeAccent),
         const SizedBox(height: 12),
-        Text(title, style: Theme.of(context).textTheme.titleMedium),
+        Text(
+          title,
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(color: PherkColors.coffeeInk),
+        ),
         const SizedBox(height: 5),
         Text(message),
         if (action != null) ...[const SizedBox(height: 16), action!],
@@ -127,50 +130,71 @@ List<_Json> _items(_Json data, String key) =>
     (data[key] as List<dynamic>).cast<_Json>();
 
 class _CafeRow extends StatelessWidget {
-  const _CafeRow(this.cafe, {required this.open, this.showBalance = false});
+  const _CafeRow(
+    this.cafe, {
+    required this.open,
+    this.showBalance = false,
+    this.landscape = false,
+  });
   final _Json cafe;
   final VoidCallback open;
   final bool showBalance;
+  final bool landscape;
 
   @override
   Widget build(BuildContext context) {
     final location = cafe['location'] as String?;
-    return _SurfaceCard(
-      onTap: open,
-      padding: const EdgeInsets.all(10),
-      child: Row(
-        children: [
+    final details = Row(
+      children: [
+        if (!landscape) ...[
           _CafeArt(cafeId: cafe['id'] as int),
-          const SizedBox(width: 13),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  cafe['name'] as String,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                if (location != null && location.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Text(location),
-                ],
+          const SizedBox(width: 12),
+        ],
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                cafe['name'] as String,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              if (cafe['isAvailable'] == false)
+                const Text('Temporarily unavailable'),
+              if (location != null && location.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Text(location),
               ],
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        if (showBalance)
+          Text(
+            '${cafe['pointsBalance']} pts',
+            style: TextStyle(
+              color: PherkColors.espresso,
+              fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(width: 8),
-          if (showBalance)
-            Text(
-              '${cafe['pointsBalance']} pts',
-              style: TextStyle(
-                color: context.colors.primary,
-                fontWeight: FontWeight.w700,
+        Icon(Icons.chevron_right, color: PherkColors.stone, size: 20),
+      ],
+    );
+    return _SurfaceCard.light(
+      padding: EdgeInsets.zero,
+      onTap: open,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (landscape)
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Image.asset(
+                'assets/coffee-counter.jpg',
+                fit: BoxFit.cover,
+                excludeFromSemantics: true,
               ),
             ),
-          Icon(
-            Icons.chevron_right,
-            color: context.colors.onSurfaceVariant,
-            size: 20,
-          ),
+          Padding(padding: const EdgeInsets.all(16), child: details),
         ],
       ),
     );
@@ -180,25 +204,38 @@ class _CafeRow extends StatelessWidget {
 class _SurfaceCard extends StatelessWidget {
   const _SurfaceCard({
     required this.child,
+    this.color = PherkColors.smokedBrown,
+    this.padding = const EdgeInsets.all(16),
+  }) : onTap = null,
+       dark = true;
+
+  const _SurfaceCard.light({
+    required this.child,
     this.onTap,
     this.padding = const EdgeInsets.all(16),
-  });
+  }) : color = PherkColors.white,
+       dark = false;
 
   final Widget child;
   final VoidCallback? onTap;
+  final Color color;
+  final bool dark;
   final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
     final content = Padding(padding: padding, child: child);
+    final surface = onTap == null
+        ? content
+        : InkWell(onTap: onTap, child: content);
     return Material(
-      color: context.colors.surface,
+      color: color,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(15),
-        side: BorderSide(color: context.colors.outlineVariant),
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: dark ? PherkColors.walnut : PherkColors.line),
       ),
-      child: onTap == null ? content : InkWell(onTap: onTap, child: content),
+      child: dark ? CoffeeInk(child: surface) : surface,
     );
   }
 }
@@ -207,7 +244,7 @@ class _CafeArt extends StatelessWidget {
   const _CafeArt({required this.cafeId, this.size = 72});
 
   final int cafeId;
-  final double size;
+  final double? size;
 
   // The SVG has separate background, shading, and ink colours.
   static const palettes = <(Color, Color, Color)>[
@@ -224,14 +261,14 @@ class _CafeArt extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = palettes[(cafeId - 1) % palettes.length];
-    return SizedBox.square(
-      dimension: size,
-      child: SvgPicture.asset(
-        'assets/cafe-cup.svg',
-        colorMapper: _CupColors(palette.$1, palette.$2, palette.$3),
-        excludeFromSemantics: true,
-      ),
+    final art = SvgPicture.asset(
+      'assets/cafe-cup.svg',
+      colorMapper: _CupColors(palette.$1, palette.$2, palette.$3),
+      fit: size == null ? BoxFit.cover : BoxFit.contain,
+      alignment: Alignment.center,
+      excludeFromSemantics: true,
     );
+    return SizedBox(width: size, height: size, child: art);
   }
 }
 

@@ -1,22 +1,64 @@
 part of 'full_app.dart';
 
 class _CustomerHome extends StatefulWidget {
-  const _CustomerHome({required this.api, required this.toggleTheme});
+  const _CustomerHome({required this.api});
   final ApiClient api;
-  final ValueChanged<Brightness> toggleTheme;
 
   @override
   State<_CustomerHome> createState() => _CustomerHomeState();
 }
 
-class _CustomerHomeState extends State<_CustomerHome> {
+class _CustomerHomeState extends State<_CustomerHome>
+    with WidgetsBindingObserver {
   late Future<List<_Json>> _cafes = _fetchCafes();
   _Json? _account;
   int _tab = 1;
   bool _signingOut = false;
 
-  Future<List<_Json>> _fetchCafes() async =>
-      _items(await widget.api.get('$_api/cafes'), 'cafes');
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.api.onSessionExpired = _sessionExpired;
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    if (widget.api.onSessionExpired == _sessionExpired) {
+      widget.api.onSessionExpired = null;
+    }
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _tab != 3 &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        MobileViewportGuard.isSupported(context)) {
+      unawaited(_reload());
+    }
+  }
+
+  void _sessionExpired() {
+    if (!mounted || _account == null || _signingOut) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    setState(() {
+      _account = null;
+      _tab = 1;
+    });
+    unawaited(_reload());
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Your session expired. Sign in again.')),
+    );
+  }
+
+  Future<List<_Json>> _fetchCafes() async {
+    final memberships = _account != null && (_tab == 0 || _tab == 2);
+    final path = memberships ? '$_api/me/memberships' : '$_api/cafes';
+    return _items(await widget.api.get(path), 'cafes');
+  }
 
   Future<void> _reload() async {
     final future = _fetchCafes();
@@ -43,26 +85,28 @@ class _CustomerHomeState extends State<_CustomerHome> {
   Future<void> _signOut() async {
     if (_signingOut) return;
     setState(() => _signingOut = true);
+    String? notice;
     try {
-      try {
-        await widget.api.delete('$_api/sessions/current');
-      } on ApiError catch (error) {
-        if (error.status != 401) rethrow;
-      }
-      widget.api.token = null;
-      if (!mounted) return;
-      setState(() {
-        _account = null;
-        _tab = 1;
-      });
-      await _reload();
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(_message(error))));
+      await widget.api.delete('$_api/sessions/current');
+    } on ApiError catch (error) {
+      if (error.status != 401) {
+        notice =
+            'Signed out on this device. The server could not confirm sign-out.';
       }
     } finally {
-      if (mounted) setState(() => _signingOut = false);
+      widget.api.token = null;
+      if (mounted) {
+        setState(() {
+          _account = null;
+          _tab = 1;
+          _signingOut = false;
+        });
+        unawaited(_reload());
+        if (notice != null) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(notice)));
+        }
+      }
     }
   }
 
@@ -82,26 +126,23 @@ class _CustomerHomeState extends State<_CustomerHome> {
     final inset = width > 1000 ? (width - 960) / 2 : 20.0;
     return Scaffold(
       appBar: AppBar(
+        centerTitle: false,
         titleSpacing: inset,
         title: const _Wordmark(),
         actions: [
           if (_account == null && _tab != 3)
-            TextButton(onPressed: _signIn, child: const Text('Sign in')),
-          IconButton(
-            tooltip: context.isDark
-                ? 'Switch to light mode'
-                : 'Switch to dark mode',
-            onPressed: () => widget.toggleTheme(context.colors.brightness),
-            icon: Icon(
-              context.isDark
-                  ? Icons.light_mode_outlined
-                  : Icons.dark_mode_outlined,
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: PherkColors.coffeeInk,
+              ),
+              onPressed: _signIn,
+              child: const Text('Sign in'),
             ),
-          ),
           SizedBox(width: inset - 10),
         ],
       ),
       body: FutureBuilder<List<_Json>>(
+        key: ValueKey((_tab, _account?['id'])),
         future: _cafes,
         builder: (context, snapshot) {
           if (_tab == 3) {
@@ -180,35 +221,35 @@ class _CustomerHomeState extends State<_CustomerHome> {
                   _CafeRow(
                     cafe,
                     showBalance: cafe['isMember'] == true,
+                    landscape: _tab == 1,
                     open: () => _openCafe(cafe),
                   ),
-                  const SizedBox(height: 9),
+                  const SizedBox(height: 16),
                 ],
             ],
           );
         },
       ),
       bottomNavigationBar: ColoredBox(
-        color: context.colors.surface,
+        color: PherkColors.coffeeBar,
         child: Center(
           heightFactor: 1,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
             child: NavigationBar(
-              backgroundColor: context.colors.surface,
-              indicatorColor: context.colors.secondaryContainer,
-              selectedIndex: _tab,
-              onDestinationSelected: _selectTab,
+              selectedIndex: const [1, 0, 2, 3][_tab],
+              onDestinationSelected: (index) =>
+                  _selectTab(const [1, 0, 2, 3][index]),
               destinations: const [
-                NavigationDestination(
-                  icon: Icon(Icons.loyalty_outlined),
-                  selectedIcon: Icon(Icons.loyalty),
-                  label: 'My cafés',
-                ),
                 NavigationDestination(
                   icon: Icon(Icons.explore_outlined),
                   selectedIcon: Icon(Icons.explore),
                   label: 'Discover',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.loyalty_outlined),
+                  selectedIcon: Icon(Icons.loyalty),
+                  label: 'My cafés',
                 ),
                 NavigationDestination(
                   icon: Icon(Icons.receipt_long_outlined),
@@ -231,7 +272,7 @@ class _CustomerHomeState extends State<_CustomerHome> {
   void _selectTab(int index) {
     if (index == _tab) return;
     setState(() => _tab = index);
-    unawaited(_reload());
+    if (index != 3) unawaited(_reload());
   }
 
   Widget _heading(BuildContext context) => Text(
@@ -244,46 +285,13 @@ class _DiscoverHeader extends StatelessWidget {
   const _DiscoverHeader();
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final wide = constraints.maxWidth >= 620;
-      final image = ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: AspectRatio(
-          aspectRatio: wide ? 1.7 : 2.05,
-          child: Image.asset(
-            'assets/coffee-counter.jpg',
-            fit: BoxFit.cover,
-            excludeFromSemantics: true,
-          ),
-        ),
-      );
-      final intro = Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Discover cafés',
-            style: Theme.of(context).textTheme.displaySmall,
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            'Find a café, join its loyalty program, and earn rewards on your visits.',
-          ),
-        ],
-      );
-      return wide
-          ? Row(
-              children: [
-                Expanded(child: intro),
-                const SizedBox(width: 32),
-                Expanded(flex: 2, child: image),
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [intro, const SizedBox(height: 18), image],
-            );
-    },
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text('Discover cafés', style: Theme.of(context).textTheme.displaySmall),
+      const SizedBox(height: 8),
+      const Text('Find your next café and earn rewards on every visit.'),
+    ],
   );
 }
 
@@ -418,10 +426,7 @@ class _CustomerActivityState extends State<_CustomerActivity> {
               title: 'No activity yet',
               message: 'Points from purchases and confirmed rewards will appear here.',
             ),
-          for (final entry in _entries) ...[
-            _ActivityRow(entry),
-            Divider(height: 1, color: context.colors.outlineVariant),
-          ],
+          for (final entry in _entries) _ActivityRow(entry),
           if (_appendError != null) _InlineError(_message(_appendError)),
           if (_cursor != null)
             Padding(
@@ -456,78 +461,21 @@ class _ActivityFilter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-    final border = BorderSide(color: colors.secondary, width: 1.15);
-    final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(14),
-    );
-    final label = selected == null
-        ? 'None'
-        : cafes.firstWhere((cafe) => cafe['id'] == selected)['name'] as String;
-
-    Widget option(int? id, String name) => MenuItemButton(
-      leadingIcon: Icon(
-        id == selected ? Icons.check : Icons.circle_outlined,
-        size: 17,
-      ),
-      style: ButtonStyle(
-        shape: WidgetStatePropertyAll(shape),
-        backgroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
-          if (states.contains(WidgetState.hovered) ||
-              states.contains(WidgetState.focused)) {
-            return colors.secondaryContainer;
-          }
-          return null;
-        }),
-      ),
-      onPressed: () => onSelected(id),
-      child: Text(name),
-    );
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text('Filter by café', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 8),
-        MenuAnchor(
-          crossAxisUnconstrained: false,
-          style: MenuStyle(
-            backgroundColor: WidgetStatePropertyAll(colors.surface),
-            shape: WidgetStatePropertyAll(shape),
-            side: WidgetStatePropertyAll(border),
-            maximumSize: const WidgetStatePropertyAll(
-              Size(double.infinity, 350),
-            ),
-            padding: const WidgetStatePropertyAll(EdgeInsets.all(5)),
-          ),
-          menuChildren: [
-            option(null, 'None'),
-            for (final cafe in cafes)
-              option(cafe['id'] as int, cafe['name'] as String),
-          ],
-          builder: (context, controller, _) => OutlinedButton(
-            style: OutlinedButton.styleFrom(
-              shape: shape,
-              side: border,
-              backgroundColor: colors.surface,
-            ),
-            onPressed: () =>
-                controller.isOpen ? controller.close() : controller.open(),
-            child: Row(
-              children: [
-                Icon(Icons.filter_list, color: colors.secondary, size: 19),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    label,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: colors.onSurface),
-                  ),
-                ),
-                Icon(Icons.expand_more, color: colors.secondary),
-              ],
-            ),
-          ),
+        PherkDropdown<int?>(
+          label: 'Filter by café',
+          tinted: true,
+          lightTrigger: true,
+          value: selected,
+          options: {
+            null: 'None',
+            for (final cafe in cafes) cafe['id'] as int: cafe['name'] as String,
+          },
+          onChanged: onSelected,
         ),
         if (selected == null)
           const Padding(
@@ -552,19 +500,35 @@ class _ActivityRow extends StatelessWidget {
     final cafe = entry['cafeName'] as String?;
     final date = localizations.formatMediumDate(time);
     final clock = localizations.formatTimeOfDay(TimeOfDay.fromDateTime(time));
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-      leading: Icon(
-        earned ? Icons.add_circle_outline : Icons.redeem_outlined,
-        color: earned ? context.positive : context.colors.primary,
-      ),
-      title: Text(entry['description'] as String),
-      subtitle: Text([?cafe, date, clock].join(' · ')),
-      trailing: Text(
-        '${earned ? '+' : ''}$delta pts',
-        style: TextStyle(
-          color: earned ? context.positive : context.colors.primary,
-          fontWeight: FontWeight.w700,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: _SurfaceCard(
+        color: earned ? const Color(0xFF4B403B) : const Color(0xFF51443E),
+        padding: EdgeInsets.zero,
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 5,
+          ),
+          leading: Icon(
+            earned ? Icons.add_circle_outline : Icons.redeem_outlined,
+            color: earned
+                ? PherkColors.coffeeSuccess
+                : PherkColors.coffeeAccent,
+          ),
+          title: Text(entry['description'] as String),
+          subtitleTextStyle: Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(color: PherkColors.coffeeMuted),
+          subtitle: Text([?cafe, date, clock].join(' · ')),
+          trailing: Text(
+            '${earned ? '+' : ''}$delta pts',
+            style: TextStyle(
+              color: earned
+                  ? PherkColors.coffeeSuccess
+                  : PherkColors.coffeeAccent,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
         ),
       ),
     );

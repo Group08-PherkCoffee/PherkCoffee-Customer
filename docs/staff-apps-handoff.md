@@ -6,6 +6,8 @@ The customer Flutter build opens only customer screens. Its Shelf API remains th
 
 Sign in through `POST /api/v1/sessions` and use the café assignments from the returned user or `GET /api/v1/me`. A staff or manager account needs an assignment at the café in the URL.
 
+To set up a login, run `dart run bin/create_staff.dart` from `pherkcoffee_customer`. The command reads the same `.env` as the API, lists café IDs, and prompts for an email. For a new account, enter its name and confirm the password at the hidden prompts. The password hash is stored on `accounts`, and the café assignment is stored on `staff`. An existing account keeps its current password and role. Start the shared API and sign in with the assigned email and password.
+
 | Action | Route under `/api/v1/cafes/{cafeId}` |
 | --- | --- |
 | Resolve the customer's member QR or manual ID | `POST /members/lookup` with `qrPayload` or `memberId` |
