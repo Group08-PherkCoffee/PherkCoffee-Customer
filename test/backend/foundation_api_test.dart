@@ -126,6 +126,19 @@ void main() {
         'role': 'manager',
       });
       expect(role.statusCode, 400);
+      final shortName = await send(handler, 'POST', '/api/v1/cafes', '', {
+        ...registration,
+        'owner': {
+          'name': 'A',
+          'email': 'short@demo.test',
+          'password': demoPassword,
+        },
+      });
+      expect(shortName.statusCode, 400);
+      expect(
+        (await data(shortName))['error']['fields'],
+        contains('owner.name'),
+      );
       final duplicate = await send(handler, 'POST', '/api/v1/cafes', '', {
         ...registration,
         'owner': {
@@ -141,6 +154,28 @@ void main() {
         isEmpty,
       );
       expect(database.db.select('SELECT id FROM cafes'), hasLength(3));
+    },
+  );
+
+  test(
+    'registration succeeds without an owner name and falls back to the café name',
+    () async {
+      final response = await send(handler, 'POST', '/api/v1/cafes', '', {
+        'owner': {
+          'email': 'no-name@demo.test',
+          'password': demoPassword,
+        },
+        'cafe': {'name': '  Silent Roast  '},
+      });
+      expect(response.statusCode, 201);
+      final createdOwner =
+          (await data(response))['owner'] as Map<String, dynamic>;
+      expect(createdOwner['name'], 'Silent Roast');
+      final login = await send(handler, 'POST', '/api/v1/sessions', '', {
+        'email': 'no-name@demo.test',
+        'password': demoPassword,
+      });
+      expect(login.statusCode, 201);
     },
   );
 

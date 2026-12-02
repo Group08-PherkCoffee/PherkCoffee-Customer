@@ -343,15 +343,24 @@ class _LoyaltyRequest {
     throw const ApiException(404, 'NOT_FOUND', 'Route not found.');
   }
 
-  ({String name, String email, String password}) _accountInput(
+  ({String name, String email, String password}) _collectAccountInput(
     Map<String, Object?> input, {
+    required Map<String, String> fields,
     String prefix = '',
+    bool requireName = true,
+    String? fallbackName,
   }) {
     final name = input['name'];
     final email = input['email'];
     final password = input['password'];
-    final fields = <String, String>{};
-    if (name is! String || name.trim().length < 2 || name.trim().length > 120) {
+    final trimmedName = name is String ? name.trim() : null;
+    if (name != null && name is! String) {
+      fields['${prefix}name'] = 'Enter a name between 2 and 120 characters.';
+    } else if (trimmedName != null && trimmedName.isNotEmpty) {
+      if (trimmedName.length < 2 || trimmedName.length > 120) {
+        fields['${prefix}name'] = 'Enter a name between 2 and 120 characters.';
+      }
+    } else if (requireName) {
       fields['${prefix}name'] = 'Enter a name between 2 and 120 characters.';
     }
     final normalizedEmail = email is String ? email.trim().toLowerCase() : '';
@@ -361,6 +370,22 @@ class _LoyaltyRequest {
     if (!isValidAccountPassword(password)) {
       fields['${prefix}password'] = accountPasswordRequirements;
     }
+    final resolvedName = (trimmedName != null && trimmedName.isNotEmpty)
+        ? trimmedName
+        : (fallbackName ?? '');
+    return (
+      name: resolvedName,
+      email: normalizedEmail,
+      password: password is String ? password : '',
+    );
+  }
+
+  ({String name, String email, String password}) _accountInput(
+    Map<String, Object?> input, {
+    String prefix = '',
+  }) {
+    final fields = <String, String>{};
+    final account = _collectAccountInput(input, fields: fields, prefix: prefix);
     if (fields.isNotEmpty) {
       throw ApiException(
         400,
@@ -369,11 +394,7 @@ class _LoyaltyRequest {
         fields: fields,
       );
     }
-    return (
-      name: (name as String).trim(),
-      email: normalizedEmail,
-      password: password as String,
-    );
+    return account;
   }
 
   Future<int> _insertAccount(
@@ -427,7 +448,6 @@ class _LoyaltyRequest {
     }
     _checkFields(owner, {'name', 'email', 'password'});
     _checkFields(cafe, {'name', 'location', 'description'});
-    final account = _accountInput(owner, prefix: 'owner.');
     final name = cafe['name'];
     final location = cafe['location'];
     final description = cafe['description'];
@@ -443,6 +463,14 @@ class _LoyaltyRequest {
         (description is! String || description.trim().length > 2000)) {
       fields['cafe.description'] = 'Use up to 2,000 characters.';
     }
+    final cafeName = name is String ? name.trim() : '';
+    final account = _collectAccountInput(
+      owner,
+      fields: fields,
+      prefix: 'owner.',
+      requireName: false,
+      fallbackName: cafeName,
+    );
     if (fields.isNotEmpty) {
       throw ApiException(
         400,
@@ -452,7 +480,6 @@ class _LoyaltyRequest {
       );
     }
     final accountId = await _insertAccount(account);
-    final cafeName = (name as String).trim();
     final cafeLocation = (location as String?)?.trim();
     final cafeDescription = (description as String?)?.trim();
     final cafeId = (await db.execute(
